@@ -253,9 +253,9 @@ const BARBERS = [
   'Ángel',              // index 1
   'Benjamín',           // index 2
   'Gonzalo',            // index 3
-  'Matias Muñoz Quevedo', // index 4
-  'Victor Lillo'        // index 5
+  'Matias Muñoz Quevedo' // index 4
 ];
+const displayBarberName = name => (name === 'Matías N.' ? 'Matías Nuñez' : name);
 const DAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 
@@ -266,7 +266,7 @@ function updateSummary() {
   document.getElementById('sum-date').innerHTML = state.date ? state.date : ph('Sin seleccionar');
   document.getElementById('sum-time').innerHTML = state.time ? state.time : ph('Sin seleccionar');
   document.getElementById('sum-duration').innerHTML = state.duration ? state.duration : ph('—');
-  document.getElementById('sum-barber').innerHTML = state.barber ? state.barber : ph('Sin seleccionar');
+  document.getElementById('sum-barber').innerHTML = state.barber ? displayBarberName(state.barber) : ph('Sin seleccionar');
 }
 
 /* ──────────────────────────────────────────────────────────────
@@ -1106,7 +1106,7 @@ window.addEventListener('DOMContentLoaded', () => {
       // Usar state.date (texto legible "Vie 6 jun") en vez de dateIso
       const fecha    = state.date    || state.dateIso || '—';
       const hora     = state.time    || '—';
-      const barbero  = state.barber  || '—';
+      const barbero  = state.barber ? displayBarberName(state.barber) : '—';
       const precio   = state.price   || '—';
       const rut      = state.rut     || '—';
 
