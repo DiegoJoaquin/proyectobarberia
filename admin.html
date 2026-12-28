@@ -1934,6 +1934,10 @@
         const { error: errB } = await sb.from('bookings').update(updateData).eq('id', bookingId);
         if (errB) throw errB;
 
+        if (typeof window.syncLocalBooking === 'function') {
+            window.syncLocalBooking(bookingId, updateData);
+        }
+
         // 3. Actualizar Cliente (SOLO si no estaba marcada como atendida previamente)
         if (!alreadyAttended) {
             try {
@@ -1968,7 +1972,11 @@
             }
         }
         
-        if (typeof loadAll === 'function') await loadAll();
+        if (typeof window.refreshAfterMutation === 'function') {
+            await window.refreshAfterMutation();
+        } else if (typeof loadAll === 'function') {
+            await loadAll({ force: true });
+        }
     };
   </script>
 
@@ -2569,6 +2577,31 @@
         return _rt.bookings && _rt.clients && (Date.now() - _rt.lastFullLoad) < FULL_RELOAD_MAX_AGE;
       }
 
+      // Actualiza una reserva en la caché local inmediatamente tras una escritura del admin
+      window.syncLocalBooking = function(id, patch) {
+        if (!Array.isArray(allBookings)) return;
+        const idx = allBookings.findIndex(b => String(b.id) === String(id));
+        if (idx !== -1) {
+          allBookings[idx] = { ...allBookings[idx], ...patch };
+        }
+        window.allBookings = allBookings;
+      };
+
+      window.removeLocalBooking = function(id) {
+        if (!Array.isArray(allBookings)) return;
+        const idx = allBookings.findIndex(b => String(b.id) === String(id));
+        if (idx !== -1) allBookings.splice(idx, 1);
+        window.allBookings = allBookings;
+      };
+
+      window.refreshAfterMutation = async function() {
+        if (realtimeHealthy()) {
+          await loadAll({ cacheOnly: true });
+        } else {
+          await loadAll({ force: true });
+        }
+      };
+
       // opts.force   → descarga completa (botón actualizar, polling de respaldo)
       // opts.cacheOnly → solo re-renderiza con los datos en memoria (eventos Realtime)
       window.loadAll = async function loadAll(opts = {}) {
@@ -2791,11 +2824,11 @@
             }
         }
         
-        renderBookings(document.getElementById('search-bookings').value);
-        renderClients(document.getElementById('search-clients').value);
-        renderAgenda(); 
-        if (typeof updateFinanzas === 'function') updateFinanzas();
-        if (typeof window.updateDashboardCharts === 'function') window.updateDashboardCharts();
+        try { renderBookings(document.getElementById('search-bookings')?.value || ''); } catch (e) { console.error('[renderBookings]', e); }
+        try { renderClients(document.getElementById('search-clients')?.value || ''); } catch (e) { console.error('[renderClients]', e); }
+        try { renderAgenda(); } catch (e) { console.error('[renderAgenda]', e); }
+        try { if (typeof updateFinanzas === 'function') updateFinanzas(); } catch (e) { console.error('[updateFinanzas]', e); }
+        try { if (typeof window.updateDashboardCharts === 'function') window.updateDashboardCharts(); } catch (e) { console.error('[updateDashboardCharts]', e); }
       }
 
       /* ── AGENDA VISUAL (FULLCALENDAR + FLATPICKR) ───────────────────────────────── */
@@ -3068,7 +3101,8 @@
                             .update({ barber: newBarber.trim(), time: newTime, date: targetIso })
                             .eq('id', info.event.id);
                         if (error) throw error;
-                        loadAll();
+                        window.syncLocalBooking(info.event.id, { barber: newBarber.trim(), time: newTime, date: targetIso });
+                        await window.refreshAfterMutation();
                     } catch (err) {
                         console.error("Error al mover en agenda:", err);
                         alert("ERROR AL GUARDAR: " + (err.message || "No se pudo actualizar la base de datos."));
@@ -3184,13 +3218,20 @@
              pop.remove();
              if (!confirm('¿Marcar al cliente como Atendido?')) return;
              
-             const btnTarget = e.target;
-             const prevContent = btnTarget.innerHTML;
-             btnTarget.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Guardando...';
-             
-             await syncToCRM(booking);
-             await sb.from('bookings').update({ status: 'Atendido', attended: true }).eq('id', booking.id);
-             await loadAll();
+             try {
+                 if (e && e.target) {
+                     e.target.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Guardando...';
+                 }
+                 await syncToCRM(booking);
+                 const { error: attErr } = await sb.from('bookings').update({ status: 'Atendido', attended: true }).eq('id', booking.id);
+                 if (attErr) throw attErr;
+                 window.syncLocalBooking(booking.id, { status: 'Atendido', attended: true });
+                 await window.refreshAfterMutation();
+             } catch (err) {
+                 console.error('[Solo Marcar Atendido]', err);
+                 alert('Error al marcar como atendido: ' + (err.message || 'Intenta de nuevo.'));
+                 await loadAll({ force: true });
+             }
          });
 
          const reagBtn = document.getElementById('pop-reagendar-btn');
@@ -3203,8 +3244,13 @@
          if (delBtn) delBtn.addEventListener('click', async () => {
              pop.remove();
              if (!confirm(`ATENCIÓN: Esto BORRARÁ el registro permanentemente. ¿Deseas eliminar la reserva?`)) return;
-             await sb.from('bookings').delete().eq('id', booking.id);
-             await loadAll();
+             const { error: delErr } = await sb.from('bookings').delete().eq('id', booking.id);
+             if (delErr) {
+                 alert('Error al eliminar la reserva: ' + (delErr.message || 'Intenta de nuevo.'));
+                 return;
+             }
+             window.removeLocalBooking(booking.id);
+             await window.refreshAfterMutation();
          });
 
          const histBtn = document.getElementById('pop-hist-btn');
@@ -3276,9 +3322,16 @@
 
          const updateStatus = async (st) => {
              pop.remove();
-             if (st === 'Confirmado' || st === 'Llegó') await syncToCRM(booking);
-             await sb.from('bookings').update({ status: st }).eq('id', booking.id);
-             await loadAll();
+             try {
+                 if (st === 'Confirmado' || st === 'Llegó') await syncToCRM(booking);
+                 const { error: stErr } = await sb.from('bookings').update({ status: st }).eq('id', booking.id);
+                 if (stErr) throw stErr;
+                 window.syncLocalBooking(booking.id, { status: st });
+                 await window.refreshAfterMutation();
+             } catch (err) {
+                 console.error('[updateStatus]', err);
+                 alert('Error al actualizar estado: ' + (err.message || 'Intenta de nuevo.'));
+             }
          };
          
          document.getElementById('pop-status-btn')?.addEventListener('click', () => updateStatus('Confirmado'));
@@ -3303,25 +3356,43 @@
           const modal = document.getElementById('reagendar-modal');
           const btnObj = document.getElementById('reagendar-confirm-btn');
           
-          document.getElementById('reag-barber').value = booking.barber || 'Gonzalo';
+          const reagBarber = document.getElementById('reag-barber');
+          const targetBarber = booking.barber === 'Matías Nuñez' ? 'Matías N.' : (booking.barber || 'Gonzalo');
+          reagBarber.value = targetBarber;
+          if (!reagBarber.value) {
+              reagBarber.value = 'Gonzalo';
+          }
           
           // ? Bug Fix: Asegurar que la fecha sea YYYY-MM-DD para el input[type="date"]
           let dateVal = booking.date;
           if (!dateVal || (dateVal.includes(' ') && !dateVal.includes('-'))) {
              dateVal = currentAgendaDateObj.toLocaleDateString('en-CA');
           }
-          document.getElementById('reag-date').value = dateVal;
+          const reagDateEl = document.getElementById('reag-date');
+          reagDateEl.value = dateVal;
           
           const selTime = document.getElementById('reag-time');
-          const bDateObj = new Date(dateVal + 'T12:00:00');
           const durMins = window.parseDurationMins(booking.duration);
-          const daySlots = window.getDynamicSlots(bDateObj, durMins);
-          selTime.innerHTML = daySlots.map(s => `<option value="${s}" ${s === booking.time ? 'selected' : ''}>${s}</option>`).join('');
+          const populateReagTimes = (dStr) => {
+              const bDateObj = new Date(dStr + 'T12:00:00');
+              const daySlots = window.getDynamicSlots(bDateObj, durMins);
+              const slotsList = [...daySlots];
+              if (booking.time && !slotsList.includes(booking.time)) {
+                  slotsList.unshift(booking.time);
+              }
+              selTime.innerHTML = slotsList.map(s => `<option value="${s}" ${s === booking.time ? 'selected' : ''}>${s}</option>`).join('');
+          };
+          populateReagTimes(dateVal);
+          reagDateEl.onchange = () => { if (reagDateEl.value) populateReagTimes(reagDateEl.value); };
           
           btnObj.onclick = async () => {
               const nB = document.getElementById('reag-barber').value;
               const nD = document.getElementById('reag-date').value;
               const nT = document.getElementById('reag-time').value;
+              if (!nB || !nD || !nT) {
+                  alert('Selecciona barbero, fecha y hora válidos.');
+                  return;
+              }
               
               btnObj.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Guardando...';
               btnObj.disabled = true;
@@ -3336,6 +3407,8 @@
                     .eq('id', booking.id);
                   
                   if (updErr) throw updErr;
+
+                  window.syncLocalBooking(booking.id, { barber: nB.trim(), date: nD, time: nT });
                   
                   // 2. Enviar WhatsApp de confirmación al cliente
                   // El webhook de DB solo dispara en INSERT, no en UPDATE → hay que llamarlo manualmente
@@ -3357,7 +3430,7 @@
                   }
 
                   modal.style.display = 'none';
-                  await loadAll();
+                  await window.refreshAfterMutation();
               } catch(err) {
                   console.error("Reagendar error", err);
                   alert("Error al reagendar. Intenta de nuevo.");
@@ -3602,10 +3675,9 @@
                   });
                   
                   modal.style.display = 'none';
-                  await loadAll();
               } catch (err) {
                   errEl.textContent = 'Error al procesar la venta. Verifique logs.';
-                  console.error(err);
+                  console.error('[POS]', err);
               } finally {
                   newConfirmBtn.disabled = false;
                   newConfirmBtn.innerHTML = '<i class="fa-solid fa-check-double"></i> ATENDIDO Y PAGADO';
